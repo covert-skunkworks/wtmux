@@ -1,0 +1,129 @@
+name: build
+
+# Every push / PR: build wtmux, run the unit tests and a short end-to-end
+# test, and package it; the zip is kept as a run artifact.
+# Pushing a tag v* (e.g. v1.1) also publishes it as a GitHub Release. The tag
+# must match WT_VERSION in src/version.h, so a release never reports the wrong
+# version.
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          # UCRT64 is MSYS2's recommended environment. The C runtime it
+          # links against (ucrtbase.dll) is part of Windows 10, which wtmux
+          # needs anyway for ConPTY.
+          msystem: UCRT64
+          update: true
+          # The Makefile is POSIX (mkdir -p, rm -rf), so MSYS2's own make
+          # rather than mingw32-make. gcc brings binutils, whose windres
+          # compiles the icon and version resource. openssh is for
+          # tests/smoke5.sh (ssh-keygen's passphrase prompt).
+          install: >-
+            make
+            zip
+            openssh
+            mingw-w64-ucrt-x86_64-gcc
+      - run: make
+      - run: make test
+      - name: Version
+        run: |
+          got="$(build/wtmux.exe -V | tr -d '\r')"
+          echo "$got"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$got" != "wtmux ${GITHUB_REF_NAME#v}" ]; then
+            echo "tag $GITHUB_REF_NAME does not match WT_VERSION in src/version.h ($got)"
+            exit 1
+          fi
+      # Starts a private server with a cmd pane, types a command into it and
+      # reads the pane back: proves the server, ConPTY, input and the
+      # terminal emulator work on a clean machine. WTMUX_HOME keeps the save
+      # file and log in build/, away from the runner's profile.
+      - name: Smoke test
+        timeout-minutes: 3
+        run: |
+          W=build/wtmux.exe
+          export WTMUX_HOME="$(pwd -W)/build/home-ci"
+          export WTMUX_DEBUG_LOG="$WTMUX_HOME/debug.log"
+          # Fresh state: kill-server saves the session and a later start
+          # would restore it.
+          rm -rf build/home-ci
+          mkdir -p build/home-ci
+          # Stop the server however the step ends, even when a command
+          # above fails and the shell exits early.
+          trap 'timeout 20 "$W" -L ci kill-server >/dev/null 2>&1 || true' EXIT
+          # The echo's output is a line of its own; the typed command line
+          # ("...>echo wtmux-ci-ok") does not match.
+          seen() { grep -qx '[[:space:]]*wtmux-ci-ok[[:space:]]*' build/home-ci/pane.txt; }
+          timeout 20 "$W" -L ci new-session -d -s ci -x 100 -y 30 -S cmd
+          timeout 20 "$W" -L ci send-keys -t ci "echo wtmux-ci-ok" Enter
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            sleep 2
+            timeout 20 "$W" -L ci capture-pane -p -t ci > build/home-ci/pane.raw || true
+            tr -d '\r' < build/home-ci/pane.raw > build/home-ci/pane.txt
+            if seen; then break; fi
+          done
+          cat build/home-ci/pane.txt
+          seen || { echo "the pane never printed wtmux-ci-ok"; exit 1; }
+      # Mouse selection, pastes and the security fixes, through a real
+      # client connection (build/test_mouse.exe, built by make test).
+      - name: Mouse and paste tests
+        timeout-minutes: 5
+        run: sh tests/smoke4.sh || { cat build/smoke4.log; exit 1; }
+      # What a plain "wtmux" attaches to, save / restore across
+      # kill-server, and ssh ended while no window is open, through the
+      # same test client (build/fakessh/ssh.exe stands in for ssh).
+      - name: Save and restore tests
+        timeout-minutes: 5
+        run: sh tests/smoke5.sh || { cat build/smoke5.log; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: smoke-log
+          path: |
+            build/home-ci/debug.log
+            build/smoke4.log
+            build/home4/debug.log
+            build/smoke5.log
+            build/home5/debug.log
+      # The .exe is fully static: nothing else is needed to run it.  The GPL
+      # text goes with every copy, as the license asks; the source is this
+      # repository at the release's tag.
+      - name: Package
+        run: |
+          mkdir -p dist
+          zip -j dist/wtmux-windows-x64.zip build/wtmux.exe README.md LICENSE wtmux.conf.example
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-windows
+          path: dist/*
+
+  release:
+    timeout-minutes: 10
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # needed to create the release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

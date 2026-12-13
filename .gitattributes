@@ -1,0 +1,3 @@
+# Keep LF everywhere: the shell scripts and Makefile break with CRLF, and
+# the C sources are LF already.
+* text=auto eol=lf

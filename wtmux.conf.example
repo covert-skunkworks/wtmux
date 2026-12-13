@@ -1,0 +1,100 @@
+# wtmux.conf -- example configuration.
+#
+# Copy to %USERPROFILE%\.wtmux\wtmux.conf (or %WTMUX_HOME%\wtmux.conf).
+# The syntax is tmux's, so most tmux.conf lines work unchanged.
+# Reload a running server with:  prefix :  source-file ~/.wtmux/wtmux.conf
+
+# --- keys -----------------------------------------------------------------
+
+# Keep tmux's Ctrl+B prefix (the default).  To use Ctrl+A like screen:
+# set -g prefix C-a
+# unbind C-b
+# bind C-a send-prefix
+
+# vi keys in copy mode (default is emacs unless EDITOR/VISUAL contain "vi").
+set -g mode-keys vi
+
+# Reload the config with prefix r.
+bind r source-file ~/.wtmux/wtmux.conf \; display-message "config reloaded"
+
+# Splits with | and - as well as tmux's % and ".
+bind | split-window -h
+bind - split-window -v
+
+# Alt+arrows switch panes without the prefix.
+bind -n M-Left select-pane -L
+bind -n M-Right select-pane -R
+bind -n M-Up select-pane -U
+bind -n M-Down select-pane -D
+
+# In vi copy mode, v starts a selection like in vim (tmux default is
+# rectangle-toggle; C-v still toggles rectangle mode).
+bind -T copy-mode-vi v send -X begin-selection
+
+# --- look -------------------------------------------------------------------
+
+# set -g status-position top
+# set -g status-style "bg=colour235,fg=colour250"
+# set -g window-status-current-style "bg=colour33,fg=white,bold"
+# set -g pane-active-border-style "fg=colour33"
+set -g base-index 1
+set -g pane-base-index 1
+set -g renumber-windows on
+set -g history-limit 10000
+
+# --- shells -------------------------------------------------------------------
+#
+# New windows and splits ask which shell to start.  Turn the question off
+# and always use one profile with:
+# set -g shell-chooser off
+# set -g default-profile ucrt64
+#
+# Built-in profiles are detected at server start and only installed ones are
+# offered: msys, ucrt64, clang64, clangarm64, mingw64, mingw32, clang32 (each
+# MSYS2 environment that has programs installed), cmd, pwsh, powershell,
+# gitbash, wsl, and the AI coding assistants claude, codex, gemini, copilot,
+# aider, opencode, qwen.  See them with:  wtmux list-shells
+# Start one with arguments:  split-window -h -S claude -- --continue
+#
+# Add your own:  shell-profile [-t title] [-k key] [-r run-template] name command-line [VAR=value ...]
+# shell-profile -t "Developer PowerShell" -k d vsdev 'powershell.exe -NoLogo -NoExit -Command "& { Import-Module ... }"'
+
+# New panes start in the active pane's directory (current), the session's
+# start directory (session) or the home directory (home).
+# set -g new-pane-path current
+
+# --- saving -------------------------------------------------------------------
+#
+# Sessions (windows, layouts, each pane's shell and directory) are saved
+# automatically and restored when the server starts.
+# set -g auto-save-interval 30      # seconds; 0 turns automatic saving off
+# set -g auto-restore on
+# set -g save-file "D:\wtmux\sessions.wtmux"
+#
+# Programs running in a shell that are typed in again on restore, so ssh
+# sessions reconnect ("" turns this off).  Only programs that are safe to
+# start again:
+# set -g restore-programs "ssh mosh"
+#
+# Closing the console window only detaches.  These programs are ended while
+# no wtmux window is open, so a login is never left open unattended, and
+# typed in again (if in restore-programs) when you open the session.  Not
+# editors: ending one loses unsaved work.  "" keeps everything running.
+# set -g disconnect-programs "ssh"
+
+# --- clipboard ------------------------------------------------------------------
+#
+# Copy mode and mouse selections go to the Windows clipboard; prefix ] and
+# the right mouse button paste from it.  A mouse selection is copied with
+# Enter or the right button (Esc drops it), like the Windows console;
+# "release" copies as soon as the button is let go, like tmux.
+# set -g mouse-copy enter            # enter | release
+# set -g paste-from-clipboard on
+# set -g mouse-right-click paste     # paste | menu | none
+#
+# Programs in panes may not set the clipboard (OSC 52) unless allowed; a
+# remote host or a printed file could otherwise replace it.
+# set -g set-clipboard external      # off | external | on
+#
+# A paste with line breaks runs each line in a shell, so it asks first.
+# set -g paste-confirm on

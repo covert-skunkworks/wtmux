@@ -1,0 +1,4 @@
+build/
+release/
+# Notes about one machine (its paths and installed tools), kept out of the repository.
+*_private.*
