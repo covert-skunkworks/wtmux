@@ -132,9 +132,11 @@ static opt_entry opt_table[] =
 	{ "new-pane-path", OPT_CHOICE, "current", "current|session|home", 0, 0, NULL },
 	{ "auto-save-interval", OPT_NUM, "30", NULL, 0, INT_MAX, NULL },
 	{ "auto-restore", OPT_FLAG, "on", NULL, 0, 0, NULL },
+	// The first wtmux window opens the others that were open last time.
+	{ "reopen-windows", OPT_FLAG, "on", NULL, 0, 0, NULL },
 	{ "save-file", OPT_STR, "", NULL, 0, 0, NULL },
 	{ "paste-from-clipboard", OPT_FLAG, "on", NULL, 0, 0, NULL },
-	{ "paste-confirm", OPT_FLAG, "on", NULL, 0, 0, NULL },
+	{ "paste-confirm", OPT_FLAG, "off", NULL, 0, 0, NULL },
 	// enter: a mouse selection stays until Enter (or the right button)
 	// copies it, as in the Windows console; release: copied at once (tmux).
 	{ "mouse-copy", OPT_CHOICE, "enter", "enter|release", 0, 0, NULL },

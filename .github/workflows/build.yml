@@ -2,7 +2,7 @@ name: build
 
 # Every push / PR: build wtmux, run the unit tests and a short end-to-end
 # test, and package it; the zip is kept as a run artifact.
-# Pushing a tag v* (e.g. v1.1) also publishes it as a GitHub Release. The tag
+# Pushing a tag v* (e.g. v1.2) also publishes it as a GitHub Release. The tag
 # must match WT_VERSION in src/version.h, so a release never reports the wrong
 # version.
 on:

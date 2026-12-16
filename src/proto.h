@@ -40,6 +40,7 @@
 #define PROTO_COMMAND      2   // argv as consecutive NUL-terminated UTF-8 strings
 #define PROTO_INPUT        3   // array of proto_event
 #define PROTO_RESIZE       4   // int32 cols, int32 rows
+#define PROTO_CLOSING      5   // the console window's close button was clicked (no payload)
 
 // server -> client
 #define PROTO_OUTPUT       10  // bytes for the console (UTF-8 with VT sequences)

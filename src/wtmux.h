@@ -58,6 +58,7 @@
 #define WT_CF_ATTACHED    0x01  // interactive: draws a session
 #define WT_CF_TTY         0x02  // the client process has a console
 #define WT_CF_GONE        0x04  // connection lost or closing
+#define WT_CF_CLOSING     0x08  // its console window's close button was clicked
 
 // wt_client.drag
 #define WT_DRAG_NONE      0
@@ -144,6 +145,10 @@ struct wt_session
 	time_t        created;
 	uint64_t      active_seq;
 	char          start_dir[WT_PATH_MAX];
+	int           reopen;        // its window opens at the next start: it had one when they closed
+	int           was_shown;     // a window showed it at the last srv_track_windows()
+	int           switched;      // a window went from it to another session
+	uint64_t      opening_until; // a window for it is being opened (srv_open_windows())
 };
 
 /** Column range of one window in a client's status line, for mouse clicks. */

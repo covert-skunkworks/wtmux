@@ -110,6 +110,9 @@ w set -g mouse-copy enter > /dev/null
 # --- pastes ------------------------------------------------------------------
 w send-keys -t m "cls" Enter
 sleep 1
+# Off unless asked for; the rest checks the question for those who turn it on.
+check "multi-line pastes do not ask by default" $(has "$(w show-options -g paste-confirm)" 'off')
+w set -g paste-confirm on
 # $( ) drops the final newline: the second line is typed but not run.
 w set-buffer "$(printf 'echo PASTE-ONE\necho PASTE-TWO')"
 tm m key ctrl-b key ']' wait 600 key n

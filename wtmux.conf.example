@@ -58,6 +58,11 @@ set -g history-limit 10000
 #
 # Add your own:  shell-profile [-t title] [-k key] [-r run-template] name command-line [VAR=value ...]
 # shell-profile -t "Developer PowerShell" -k d vsdev 'powershell.exe -NoLogo -NoExit -Command "& { Import-Module ... }"'
+#
+# Colours of a profile's panes (Windows PowerShell's are near-white on blue;
+# "default" uses the window's own):
+# shell-profile -s "fg=#eeedf0,bg=#012456" powershell
+# shell-profile -s default powershell
 
 # New panes start in the active pane's directory (current), the session's
 # start directory (session) or the home directory (home).
@@ -69,6 +74,8 @@ set -g history-limit 10000
 # automatically and restored when the server starts.
 # set -g auto-save-interval 30      # seconds; 0 turns automatic saving off
 # set -g auto-restore on
+# The first wtmux opens every window that was open last time (off: one per wtmux).
+# set -g reopen-windows on
 # set -g save-file "D:\wtmux\sessions.wtmux"
 #
 # Programs running in a shell that are typed in again on restore, so ssh
@@ -96,5 +103,5 @@ set -g history-limit 10000
 # remote host or a printed file could otherwise replace it.
 # set -g set-clipboard external      # off | external | on
 #
-# A paste with line breaks runs each line in a shell, so it asks first.
-# set -g paste-confirm on
+# A paste with line breaks runs each line in a shell; on asks first.
+# set -g paste-confirm off

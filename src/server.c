@@ -59,6 +59,7 @@
 //------------------------------------------------------------------------------
 
 #define SRV_MSG_NEWCONN    1000     // queue entry: a new connection
+#define SRV_MSG_REOPEN     1001     // queue entry: int32 session id, int32 reopen answer (srv_ask_reopen())
 #define SRV_PIPE_BUF       65536
 #define SRV_RENDER_MS      15       // minimum interval between frames
 #define SRV_NAMES_MS       1000     // automatic-rename polling
@@ -69,7 +70,9 @@
 #define SRV_PROMPT_QUIET   300      // restored pane: quiet this long after the prompt before typing
 #define SRV_PROMPT_WAIT    10000    // ... but type anyway this long after the shell started
 #define SRV_RESUME_KEEP    5000     // after typing, keep the saved command while the program starts
+#define SRV_TYPE_SETTLE    1000     // restored pane: its size unchanged this long before typing
 #define SRV_END_GRACE      3000     // disconnect-programs: time to quit on SIGTERM before being forced
+#define SRV_OPENING_MS     15000    // a window being opened for a session keeps it from plain wtmux
 #define SRV_RESIZE_MS      250      // a pane's program is given a new size at most this often (as tmux)
 #define SRV_OUTQ_SOFT      ( 1u << 20 )   // client backlog above which frames are skipped
 #define SRV_OUTQ_MAX       ( 256u << 20 ) // ... and above which the client is dropped
@@ -111,6 +114,13 @@ typedef struct
 	int   raw;
 	char  text[];
 } srv_paste_req;
+
+/** A question for srv_ask_reopen(). */
+typedef struct
+{
+	int      sess_id;
+	wchar_t  text[256];
+} srv_ask;
 
 //------------------------------------------------------------------------------
 //------------------------------- Local variables ------------------------------
@@ -171,6 +181,9 @@ static uint64_t srv_type_resumes( uint64_t now );
 static int srv_session_shown( const wt_session *s );
 static int srv_window_open( void );
 static uint64_t srv_disconnect_unwatched( uint64_t now );
+static void srv_track_windows( void );
+static DWORD WINAPI srv_ask_reopen( LPVOID arg );
+static void srv_open_windows( const wt_session *here );
 static uint64_t srv_pane_size_pty( wt_pane *p, uint64_t now );
 static uint64_t srv_pty_sizes_due( uint64_t now );
 static uint64_t srv_timers( uint64_t now );
@@ -341,7 +354,7 @@ static DWORD WINAPI srv_conn_reader( LPVOID arg )
 		// own queue entries (PROTO_GONE, SRV_MSG_NEWCONN) and would be taken
 		// for them.
 		if ( srv_read_full( cn->pipe, ev, &h, sizeof h ) != 0 || h.len > PROTO_MAX_PAYLOAD
-		  || h.type < PROTO_IDENTIFY || h.type > PROTO_RESIZE )
+		  || h.type < PROTO_IDENTIFY || h.type > PROTO_CLOSING )
 		{
 			break;
 		}
@@ -721,6 +734,19 @@ static void srv_reap_clients( void )
 			continue;
 		}
 		s = ( c->flags & WT_CF_ATTACHED ) ? c->sess : NULL;
+		if ( s != NULL && ( c->flags & WT_CF_CLOSING ) && s->reopen && !srv_state.ending
+		  && !GetSystemMetrics( SM_SHUTTINGDOWN ) )
+		{
+			srv_ask *q = util_calloc( 1, sizeof *q );
+			wchar_t *wname = util_to_wide( s->name );
+
+			srv_debug( "session %s: window closed with its close button, asking", s->name );
+			q->sess_id = s->id;
+			_snwprintf( q->text, UTIL_ARRAY_LEN( q->text ) - 1,
+			            L"Open this window again the next time wtmux starts?\n\nSession: %ls", wname );
+			free( wname );
+			CloseHandle( CreateThread( NULL, 0, srv_ask_reopen, q, 0, NULL ) );
+		}
 		memmove( &srv_state.clients[i], &srv_state.clients[i + 1],
 		         (size_t)( srv_state.nclients - i - 1 ) * sizeof *srv_state.clients );
 		srv_state.nclients--;
@@ -946,25 +972,159 @@ static uint64_t srv_pty_sizes_due( uint64_t now )
 }
 
 /**
-  * @brief  The most recently used session that no client is showing.
+  * @brief  Keep track of the sessions whose windows open at the next start.
   *
-  * After a restore that is the session in use when the sessions were saved
-  * (save_restore() makes it the most recent).
+  * A session a window shows is marked to reopen, and stays marked when the
+  * window closes: closing wtmux windows (or Windows shutting down) keeps
+  * them for next time.  It is unmarked when its window moves on to another
+  * session (switch-client, prefix s), when the window is closed with
+  * prefix Q (detach-client -F), or when the user answers No after closing
+  * it with the close button (srv_ask_reopen()).
   *
-  * @retval The session, or NULL if every session is on screen somewhere.
+  * @retval None.
   */
-static wt_session *srv_session_unshown( void )
+static void srv_track_windows( void )
 {
-	wt_session *best = NULL, *s;
+	wt_session *s;
 	int i;
 
 	for ( i = 0; i < srv_state.nsessions; i++ )
 	{
 		s = srv_state.sessions[i];
-		if ( !srv_session_shown( s ) && ( best == NULL || s->active_seq > best->active_seq ) )
+		if ( srv_session_shown( s ) )
+		{
+			if ( !s->was_shown && !s->reopen )
+			{
+				s->reopen = 1;
+				srv_changed();
+			}
+			s->was_shown = 1;
+			s->switched = 0;
+			s->opening_until = 0;
+			continue;
+		}
+		if ( s->was_shown )
+		{
+			s->was_shown = 0;
+			if ( s->switched && s->reopen && !srv_state.ending )
+			{
+				srv_debug( "session %s: its window moved to another session, not reopened", s->name );
+				s->reopen = 0;
+				srv_changed();
+			}
+		}
+		s->switched = 0;
+	}
+}
+
+/**
+  * @brief  Ask, in a message box, whether a window closed with its close
+  *         button should open again at the next start.
+  *
+  * Windows gives a console program no time to ask in the window itself,
+  * so the server asks once the window has gone, from a thread of its own;
+  * the answer comes back through the queue (SRV_MSG_REOPEN).
+  *
+  * @param  arg A srv_ask, freed here.
+  * @retval 0.
+  */
+static DWORD WINAPI srv_ask_reopen( LPVOID arg )
+{
+	srv_ask *q = arg;
+	int32_t *v = util_malloc( 2 * sizeof *v );
+	int r;
+
+	r = MessageBoxW( NULL, q->text, L"wtmux", MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST );
+	v[0] = q->sess_id;
+	v[1] = r == IDNO ? 0 : 1;
+	srv_queue_push( 0, SRV_MSG_REOPEN, (char *)v, (uint32_t)( 2 * sizeof *v ), NULL );
+	free( q );
+	return 0;
+}
+
+/**
+  * @brief  Open a console window for each session to reopen that none
+  *         shows, when the first wtmux window opens.
+  *
+  * Each runs this program's "attach -t $id" in a new console, so the
+  * windows open at the last start all come back from one "wtmux".
+  *
+  * @param  here The session the first window shows.
+  * @retval None.
+  */
+static void srv_open_windows( const wt_session *here )
+{
+	STARTUPINFOW si;
+	PROCESS_INFORMATION pi;
+	wchar_t exe[MAX_PATH], *wline;
+	wt_session *s;
+	char *uexe, *line;
+	uint64_t now = util_now_ms();
+	int i;
+
+	if ( !opt_flag( "reopen-windows" ) || strchr( srv_state.socket, '"' ) != NULL
+	  || GetModuleFileNameW( NULL, exe, MAX_PATH ) == 0 )
+	{
+		return;
+	}
+	uexe = util_from_wide( exe );
+	for ( i = 0; i < srv_state.nsessions; i++ )
+	{
+		s = srv_state.sessions[i];
+		if ( s == here || !s->reopen || srv_session_shown( s ) || s->opening_until > now )
+		{
+			continue;
+		}
+		line = util_printf( "\"%s\" -L \"%s\" attach -t $%d", uexe, srv_state.socket, s->id );
+		wline = util_to_wide( line );
+		memset( &si, 0, sizeof si );
+		si.cb = sizeof si;
+		if ( CreateProcessW( NULL, wline, NULL, NULL, FALSE, CREATE_NEW_CONSOLE, NULL, NULL, &si, &pi ) )
+		{
+			CloseHandle( pi.hThread );
+			CloseHandle( pi.hProcess );
+			s->opening_until = now + SRV_OPENING_MS;  // not for a plain "wtmux" meanwhile
+			srv_debug( "session %s: opening its window", s->name );
+		}
+		free( wline );
+		free( line );
+	}
+	free( uexe );
+}
+
+/**
+  * @brief  The session a plain "wtmux" opens.
+  *
+  * The most recently used session to reopen that no client is showing:
+  * those that had a window when the windows were last closed
+  * (srv_track_windows()), and sessions no window has shown yet.  After a
+  * restore the session in use when the sessions were saved comes first
+  * (save_restore() makes it the most recent).
+  *
+  * With none of those and no wtmux window open, the most recently used
+  * session of all: starting wtmux must never hide the running sessions
+  * behind a new, empty one (a save from an older version marks none).
+  *
+  * @retval The session, or NULL to start a new one.
+  */
+static wt_session *srv_session_unshown( void )
+{
+	wt_session *best = NULL, *s;
+	uint64_t now = util_now_ms();
+	int i;
+
+	for ( i = 0; i < srv_state.nsessions; i++ )
+	{
+		s = srv_state.sessions[i];
+		if ( s->reopen && !srv_session_shown( s ) && s->opening_until <= now
+		  && ( best == NULL || s->active_seq > best->active_seq ) )
 		{
 			best = s;
 		}
+	}
+	if ( best == NULL && !srv_window_open() )
+	{
+		best = srv_session_best();
 	}
 	return best;
 }
@@ -972,11 +1132,12 @@ static wt_session *srv_session_unshown( void )
 /**
   * @brief  Run the commands a client sent.
   *
-  * A plain "wtmux" (no command) goes back to the most recently used session
-  * that is not on screen, rather than starting a new one as tmux does:
-  * closing the console window only detaches, so starting wtmux again should
-  * show the same panes.  It starts a new session only when every session is
-  * already shown in another window; "wtmux new" always starts one.
+  * A plain "wtmux" (no command) opens again a session that had a window
+  * when the windows were closed (srv_session_unshown()), rather than
+  * starting a new one as tmux does: closing the console window only
+  * detaches, so starting wtmux again should show the same panes.  It starts
+  * a new session when there is none left to reopen; "wtmux new" always
+  * starts one.
   *
   * @param  c Client.
   * @param  data argv as consecutive NUL-terminated strings.
@@ -990,7 +1151,7 @@ static void srv_handle_command( wt_client *c, const char *data, uint32_t len )
 	cmd_list list;
 	cmd_ctx ctx;
 	uint32_t i = 0;
-	int argc = 0;
+	int argc = 0, first;
 
 	while ( i < len )
 	{
@@ -1002,6 +1163,7 @@ static void srv_handle_command( wt_client *c, const char *data, uint32_t len )
 	s = argc == 0 && ( c->flags & WT_CF_TTY ) ? srv_session_unshown() : NULL;
 	if ( s != NULL )
 	{
+		first = !srv_window_open();
 		// By id: names are free text, ids cannot be mistaken for anything.
 		snprintf( target, sizeof target, "$%d", s->id );
 		attach[0] = "attach-session";
@@ -1010,6 +1172,10 @@ static void srv_handle_command( wt_client *c, const char *data, uint32_t len )
 		cmd_from_argv( 3, attach, &list );
 		cmd_run_list( &ctx, &list );
 		cmd_list_free( &list );
+		if ( first && srv_session_shown( s ) )
+		{
+			srv_open_windows( s );  // and the other windows open last time
+		}
 	}
 	else if ( argc == 0 )
 	{
@@ -1038,12 +1204,30 @@ static void srv_handle_command( wt_client *c, const char *data, uint32_t len )
 static void srv_handle_msg( srv_msg *m )
 {
 	const proto_identify *id;
+	wt_session *s;
 	wt_client *c;
 	int32_t sz[2];
 
 	if ( m->type == SRV_MSG_NEWCONN )
 	{
 		srv_client_new( m->conn );
+		return;
+	}
+	if ( m->type == SRV_MSG_REOPEN )
+	{
+		if ( m->len < sizeof sz )
+		{
+			return;
+		}
+		memcpy( sz, m->data, sizeof sz );
+		s = srv_session_by_id( sz[0] );
+		// Opened again meanwhile: that window decides now.
+		if ( s != NULL && sz[1] == 0 && s->reopen && !srv_session_shown( s ) )
+		{
+			srv_debug( "session %s: not reopened, as answered", s->name );
+			s->reopen = 0;
+			srv_changed();
+		}
 		return;
 	}
 	c = srv_client_by_id( m->client_id );
@@ -1080,6 +1264,11 @@ static void srv_handle_msg( srv_msg *m )
 			{
 				inp_events( c, (const proto_event *)(const void *)m->data, (int)( m->len / sizeof( proto_event ) ) );
 			}
+			break;
+
+		case PROTO_CLOSING:
+			srv_debug( "client %d: close button", c->id );
+			c->flags |= WT_CF_CLOSING;
 			break;
 
 		case PROTO_RESIZE:
@@ -1683,6 +1872,11 @@ static void srv_update_names( void )
   * it at 0).  A shell that never looks ready gets the command after
   * SRV_PROMPT_WAIT anyway; console input typed early is kept for it.
   *
+  * Either way the pane's size must have settled (SRV_TYPE_SETTLE): a
+  * window opening and then being maximized resizes the pane twice, and
+  * MSYS2's bash loses the keys that arrive while it handles a resize, so
+  * "ssh host" came out as "sh host".
+  *
   * @param  now util_now_ms().
   * @retval Time of the next check, or 0 if nothing is waiting.
   */
@@ -1692,7 +1886,7 @@ static uint64_t srv_type_resumes( uint64_t now )
 	wt_window *w;
 	wt_pane *p;
 	char *text;
-	int i, j, k, ready;
+	int i, j, k, ready, settled;
 
 	for ( i = 0; i < srv_state.nsessions; i++ )
 	{
@@ -1727,6 +1921,13 @@ static uint64_t srv_type_resumes( uint64_t now )
 				}
 				ready = ( p->output_at != 0 && p->term->cx > 0 && now >= p->output_at + SRV_PROMPT_QUIET )
 				     || now >= p->started_at + SRV_PROMPT_WAIT;
+				settled = p->pty_size_due == 0 && now >= p->pty_sized_at + SRV_TYPE_SETTLE;
+				if ( ready && !settled )
+				{
+					t = p->pty_size_due != 0 ? p->pty_size_due : p->pty_sized_at + SRV_TYPE_SETTLE;
+					next = next == 0 || t < next ? t : next;
+					continue;
+				}
 				if ( ready )
 				{
 					text = util_printf( "%s\r", p->resume_type );
@@ -1824,6 +2025,7 @@ static uint64_t srv_timers( uint64_t now )
 	}
 	SRV_NEXT( srv_next_names );
 	SRV_NEXT( srv_next_exit );
+	srv_track_windows();
 	t = srv_disconnect_unwatched( now );
 	SRV_NEXT( t );
 	t = srv_pty_sizes_due( now );
@@ -2210,6 +2412,7 @@ wt_session *srv_session_create( const char *name, const char *cwd, int sx, int s
 	s->sy = sy > 0 ? sy : 24;
 	s->created = time( NULL );
 	s->active_seq = ++srv_state.seq;
+	s->reopen = 1;  // nobody has closed it yet
 	srv_state.sessions = util_realloc( srv_state.sessions,
 	                                   (size_t)( srv_state.nsessions + 1 ) * sizeof *srv_state.sessions );
 	srv_state.sessions[srv_state.nsessions++] = s;
@@ -3184,6 +3387,7 @@ void srv_client_attach( wt_client *c, wt_session *s )
 	if ( c->sess != NULL && c->sess != s && ( c->flags & WT_CF_ATTACHED ) )
 	{
 		c->last_sess = c->sess;
+		c->sess->switched = 1;  // srv_track_windows(): this window shows another now
 	}
 	c->sess = s;
 	c->flags |= WT_CF_ATTACHED;

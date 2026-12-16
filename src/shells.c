@@ -35,6 +35,10 @@
 
 #define SH_MAX  32
 
+// Windows PowerShell's own console: its shortcut draws DarkYellow on
+// DarkMagenta and recolours those two to near-white on this blue.
+#define SH_PS_STYLE  "fg=#eeedf0,bg=#012456"
+
 // Shell families, for quoting a command typed into a restored pane.
 #define SH_KIND_POSIX  0  // bash, sh, zsh: single quotes, ' as '\''
 #define SH_KIND_CMD    1  // cmd.exe: double quotes
@@ -1092,6 +1096,7 @@ void sh_init( void )
 		snprintf( run, sizeof run, "\"%s\" -NoLogo -Command %%r", path );
 		sh_define( "powershell", "Windows PowerShell", have_pwsh ? 'w' : 'p', cmd, run, NULL, 0 );
 		sh_list[sh_n - 1].ps_hook = 1;
+		util_strlcpy( sh_list[sh_n - 1].style, SH_PS_STYLE, sizeof sh_list[0].style );
 	}
 
 	sh_add_gitbash();
@@ -1161,6 +1166,7 @@ void sh_define( const char *name, const char *title, char key, const char *cmdli
                 const char *run, char **env, int nenv )
 {
 	sh_profile *p = NULL;
+	char style[sizeof sh_list[0].style] = "";
 	int i, ps_hook = 0;
 
 	for ( i = 0; i < sh_n; i++ )
@@ -1169,6 +1175,7 @@ void sh_define( const char *name, const char *title, char key, const char *cmdli
 		{
 			p = &sh_list[i];
 			ps_hook = p->ps_hook;
+			util_strlcpy( style, p->style, sizeof style );
 			if ( key == 0 )
 			{
 				key = p->key;
@@ -1201,6 +1208,23 @@ void sh_define( const char *name, const char *title, char key, const char *cmdli
 	// A redefinition of a PowerShell profile keeps the directory hook if the
 	// command still runs PowerShell.
 	p->ps_hook = ps_hook || strstr( cmdline, "powershell" ) != NULL || strstr( cmdline, "pwsh" ) != NULL;
+	// ... and its colours.
+	util_strlcpy( p->style, style, sizeof p->style );
+}
+
+int sh_set_style( const char *name, const char *style )
+{
+	int i;
+
+	for ( i = 0; i < sh_n; i++ )
+	{
+		if ( util_strcasecmp( sh_list[i].name, name ) == 0 )
+		{
+			util_strlcpy( sh_list[i].style, style, sizeof sh_list[i].style );
+			return 0;
+		}
+	}
+	return -1;
 }
 
 int sh_remove( const char *name )

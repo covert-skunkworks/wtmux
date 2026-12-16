@@ -19,7 +19,7 @@
 //------------------------------------------------------------------------------
 
 #define WT_VERSION_MAJOR  1
-#define WT_VERSION_MINOR  1
-#define WT_VERSION        "1.1"
+#define WT_VERSION_MINOR  2
+#define WT_VERSION        "1.2"
 
 #endif

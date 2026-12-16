@@ -25,6 +25,7 @@
 #include "menu.h"
 #include "options.h"
 #include "render.h"
+#include "shells.h"
 #include "wtmux.h"
 
 //------------------------------------------------------------------------------
@@ -269,12 +270,20 @@ static int ren_styled_skip( ren_frame *f, int x, int y, int maxw, int skip, cons
   */
 static void ren_pane( ren_frame *f, wt_pane *p, int wy0, int maxx, int maxy )
 {
-	fmt_style mode;
+	const sh_profile *prof = sh_find( p->profile );
+	fmt_style mode, own;
 	vt_cell cell, *dst;
 	char pos[32];
 	int r, x, fx, fy, top, absy, hist = vt_history_size( p->term ), n;
 
 	fmt_style_option( "mode-style", &mode );
+	// The profile's colours (Windows PowerShell's blue) stand in for the
+	// default ones, as they do in that shell's own console window.
+	fmt_style_default( &own );
+	if ( prof != NULL && prof->style[0] != '\0' )
+	{
+		fmt_style_parse( prof->style, &own );
+	}
 	top = p->copy != NULL ? p->copy->top : hist;
 	for ( r = 0; r < p->sy && p->yoff + r < maxy; r++ )
 	{
@@ -306,6 +315,14 @@ static void ren_pane( ren_frame *f, wt_pane *p, int wy0, int maxx, int maxy )
 			if ( cell.ch == 0 && !( cell.attr & VT_ATTR_TAIL ) )
 			{
 				cell.ch = ' ';
+			}
+			if ( cell.fg == VT_COLOR_DEFAULT )
+			{
+				cell.fg = own.fg;
+			}
+			if ( cell.bg == VT_COLOR_DEFAULT )
+			{
+				cell.bg = own.bg;
 			}
 			if ( p->copy != NULL && copy_is_selected( p, x, absy ) )
 			{

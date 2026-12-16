@@ -35,6 +35,7 @@ typedef struct
 	int     nenv;
 	int     ps_hook;     // PowerShell: keep the process directory in step with $PWD
 	int     ai;          // an AI coding assistant (Claude Code, Codex, ...), not a shell
+	char    style[64];   // colours of its panes, e.g. "bg=#012456"; "" = the window's own
 } sh_profile;
 
 //------------------------------------------------------------------------------
@@ -86,6 +87,19 @@ const sh_profile *sh_default( void );
   */
 void sh_define( const char *name, const char *title, char key, const char *cmdline,
                 const char *run, char **env, int nenv );
+
+/**
+  * @brief  Set the colours a profile's panes are drawn with.
+  *
+  * They replace the default colours only: text a program colours itself
+  * keeps its colours.
+  *
+  * @param  name Profile name.
+  * @param  style A style such as "fg=#eeedf0,bg=#012456"; "" for the
+  *         window's own colours.
+  * @retval 0, or -1 if there is no such profile.
+  */
+int sh_set_style( const char *name, const char *style );
 
 /**
   * @brief  Remove a profile.

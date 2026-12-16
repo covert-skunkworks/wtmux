@@ -1,11 +1,12 @@
 #!/bin/sh
 # smoke5.sh -- going back to sessions: what a plain "wtmux" attaches to,
 # that panes, layouts, directories and the session used last come back
-# after kill-server, and that ssh is ended while no window is open and
-# typed in again when one is.  Driven through real client connections
-# (build/test_mouse.exe, whose session "-" sends no command, like a plain
-# "wtmux", and "+" sends new-session); build/fakessh/ssh.exe stands in for
-# ssh, so no network is needed.
+# after kill-server, which windows open again after a restart (prefix Q,
+# switching sessions), and that ssh is ended while no window is open
+# and typed in again when one is.  Driven through real client
+# connections (build/test_mouse.exe, whose session "-" sends no command,
+# like a plain "wtmux", and "+" sends new-session); build/fakessh/ssh.exe
+# stands in for ssh, so no network is needed.
 #
 #   sh tests/smoke5.sh           run from the project root after `make test`
 #
@@ -25,6 +26,8 @@ SAVE=build/home5/sessions.wtmux
 
 rm -rf build/home5
 mkdir -p build/home5/a build/home5/b
+# The first window would open the others in real console windows.
+echo 'set -g reopen-windows off' > build/home5/wtmux.conf
 : > "$OUT"
 fails=0
 oks=0
@@ -106,7 +109,7 @@ before=$(panes)
 w kill-server > /dev/null
 sleep 1
 check "kill-server saves every session" $( [ "$(grep -c '^session ' "$SAVE")" -eq 3 ]; echo $? )
-check "... marking the one used last" $(grep -q "^session two .* l\$" "$SAVE"; echo $?)
+check "... marking the one used last" $(grep -Eq "^session two .* lo?\$" "$SAVE"; echo $?)
 
 w start-server > /dev/null
 sleep 3
@@ -117,6 +120,64 @@ tm - wait 2500 &
 pid=$!
 sleep 1.5
 check "plain wtmux after a restart goes back to the session used last" $( [ "$(shown)" = two ]; echo $? )
+wait $pid
+
+# --- which windows open again at the next start -----------------------------
+# Closing windows keeps them for the next start; prefix Q (detach-client -F)
+# closes one for good, and a window moved to another session leaves the
+# session it showed.  The close button's question is a message box and the
+# windows opened by themselves are real console windows: neither is
+# tested here.
+w kill-server > /dev/null
+sleep 1
+rm -f "$SAVE"
+for s in a b c d; do
+	w new-session -d -s $s -x 100 -y 30 -S cmd > /dev/null
+done
+sleep 1
+tm a wait 4000 &
+pid=$!
+tm b wait 800 key ctrl-b key Q wait 600 key y wait 800 &
+pid2=$!
+tm c wait 800 key ctrl-b key ')' wait 800
+wait $pid $pid2
+w kill-server > /dev/null
+sleep 1
+check "closed windows are saved to open again" $(grep -Eq "^session a .* l?o\$" "$SAVE" && grep -Eq "^session d .* l?o\$" "$SAVE"; echo $?)
+check "... not one closed with prefix Q" $( ! grep -Eq "^session b .* l?o\$" "$SAVE"; echo $?)
+check "... nor the session a window moved away from" $( ! grep -Eq "^session c .* l?o\$" "$SAVE"; echo $?)
+
+w start-server > /dev/null
+sleep 3
+tm - wait 6000 &
+pid=$!
+sleep 1.5
+tm - wait 4500 &
+pid2=$!
+sleep 1.5
+check "after a restart each plain wtmux opens one of them" $( [ "$(shown)" = "a d" ]; echo $? )
+tm - wait 1500 &
+pid3=$!
+sleep 1.2
+check "... then starts a new session rather than a closed one" $( [ "$(w ls | wc -l)" -eq 5 ] && ! shown | grep -qw b; echo $? )
+wait $pid $pid2 $pid3
+check "... which still runs" $(w ls -F '#{session_name}' | grep -qx b; echo $?)
+
+# Nothing marked to reopen and no window open (every window closed for
+# good, or a save from an older version): a plain wtmux opens the session
+# used last rather than hiding the running ones behind a new, empty one.
+w kill-server > /dev/null
+sleep 1
+rm -f "$SAVE"
+w new-session -d -s x -x 100 -y 30 -S cmd > /dev/null
+w new-session -d -s y -x 100 -y 30 -S cmd > /dev/null
+sleep 1
+tm x wait 800 key ctrl-b key Q wait 600 key y wait 800
+tm y wait 800 key ctrl-b key Q wait 600 key y wait 800
+tm - wait 2500 &
+pid=$!
+sleep 1.5
+check "with no window to reopen, plain wtmux opens the session used last" $( [ "$(shown)" = y ] && [ "$(w ls | wc -l)" -eq 2 ]; echo $? )
 wait $pid
 
 # --- a save that cannot be read is reported, not ignored ---------------------
@@ -192,6 +253,7 @@ if MSYS=$(cygpath -w / 2>/dev/null) && [ -x /usr/bin/ssh-keygen ]; then
 	cat > build/home5/wtmux.conf <<'EOF'
 set -g disconnect-programs "ssh-keygen"
 set -g restore-programs ""
+set -g reopen-windows off
 EOF
 	WTMUX_MSYS2_ROOT="$MSYS" timeout 20 "$W" $L new-session -d -s msys -x 100 -y 30 -S msys > /dev/null 2>&1
 	sleep 4

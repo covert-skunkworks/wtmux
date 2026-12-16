@@ -118,6 +118,8 @@ static const key_default key_defaults[] =
 	{ "prefix", "]", 0, "paste-buffer -p", "Paste the Windows clipboard (or the most recent buffer)" },
 	{ "prefix", "c", 0, "new-window", "Create a new window" },
 	{ "prefix", "d", 0, "detach-client", "Detach the current client" },
+	{ "prefix", "Q", 0, "confirm-before -p \"Close this window? It will not open at the next start (y/n)\" \"detach-client -F\"",
+	  "Close this window; its session keeps running but it does not reopen" },
 	{ "prefix", "f", 0, "command-prompt \"find-window -Z -- '%%'\"", "Search for a pane" },
 	{ "prefix", "i", 0, "display-message", "Display window information" },
 	{ "prefix", "l", 0, "last-window", "Select the previously current window" },

@@ -13,8 +13,12 @@
 //		    off so mouse clicks arrive as events instead of starting the
 //		    console's own selection;
 //		  - output: VT processing on, autowrap off (so drawing the bottom
-//		    right cell never scrolls), alternate screen buffer.
-//		All of it is restored on exit.
+//		    right cell never scrolls), and a screen of its own: in a console
+//		    window, a screen buffer kept exactly the size of the window (the
+//		    console then shows no scroll bars, which would otherwise cover
+//		    the status line); in a pseudo console (Windows Terminal, VS Code)
+//		    the alternate screen.
+//		All of it is restored on exit, with what the window showed before.
 //
 //		Without a console (started from mintty, a pipe, or a service) the
 //		client allocates one, so double-clicking wtmux.exe or running it
@@ -54,6 +58,8 @@ static HANDLE            cli_revent;   // overlapped reads (main thread)
 static HANDLE            cli_wevent;   // overlapped writes (under cli_wlock)
 static HANDLE            cli_in = INVALID_HANDLE_VALUE;
 static HANDLE            cli_out = INVALID_HANDLE_VALUE;
+static HANDLE            cli_screen = INVALID_HANDLE_VALUE;  // own screen buffer while attached (console window)
+static HANDLE            cli_main_out = INVALID_HANDLE_VALUE;  // the console's buffer, shown again on exit
 static CRITICAL_SECTION  cli_wlock;
 static DWORD             cli_in_mode, cli_out_mode;
 static UINT              cli_out_cp;
@@ -383,6 +389,11 @@ static int cli_open_console( int allocate )
 
 /**
   * @brief  Visible size of the console window.
+  *
+  * While wtmux draws on its own screen buffer (cli_screen), this also keeps
+  * that buffer exactly the visible size: when the window is resized the
+  * console can leave the buffer bigger, and shows scroll bars for it.
+  *
   * @param  cols Receives the width.
   * @param  rows Receives the height.
   * @retval None.
@@ -390,11 +401,26 @@ static int cli_open_console( int allocate )
 static void cli_console_size( int *cols, int *rows )
 {
 	CONSOLE_SCREEN_BUFFER_INFO csbi;
+	SMALL_RECT view;
+	COORD size;
 
 	if ( cli_out != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo( cli_out, &csbi ) )
 	{
 		*cols = csbi.srWindow.Right - csbi.srWindow.Left + 1;
 		*rows = csbi.srWindow.Bottom - csbi.srWindow.Top + 1;
+		if ( cli_out == cli_screen && ( csbi.dwSize.X != *cols || csbi.dwSize.Y != *rows
+		                             || csbi.srWindow.Left != 0 || csbi.srWindow.Top != 0 ) )
+		{
+			// The view first: the buffer cannot shrink under it.
+			view.Left = 0;
+			view.Top = 0;
+			view.Right = (SHORT)( *cols - 1 );
+			view.Bottom = (SHORT)( *rows - 1 );
+			SetConsoleWindowInfo( cli_out, TRUE, &view );
+			size.X = (SHORT)*cols;
+			size.Y = (SHORT)*rows;
+			SetConsoleScreenBufferSize( cli_out, size );
+		}
 		return;
 	}
 	*cols = 80;
@@ -464,16 +490,42 @@ static void cli_write_std( DWORD which, const char *data, size_t len )
   */
 static void cli_enter_raw( void )
 {
-	static const char init[] = "\x1b[?1049h\x1b[?7l\x1b[H\x1b[2J";
+	static const char alt[] = "\x1b[?1049h";
+	static const char init[] = "\x1b[?7l\x1b[H\x1b[2J";
+	HWND win = GetConsoleWindow();
+	int cols, rows;
 
 	GetConsoleMode( cli_in, &cli_in_mode );
 	GetConsoleMode( cli_out, &cli_out_mode );
 	cli_out_cp = GetConsoleOutputCP();
 	SetConsoleMode( cli_in, ENABLE_WINDOW_INPUT | ENABLE_MOUSE_INPUT | ENABLE_EXTENDED_FLAGS );
+	// In a console window (a pseudo console's window is hidden), draw on a
+	// screen buffer of our own: the alternate screen keeps the scroll bars of
+	// the console's scrollback, and one can cover the status line.
+	if ( win != NULL && IsWindowVisible( win ) )
+	{
+		cli_screen = CreateConsoleScreenBuffer( GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+		                                        NULL, CONSOLE_TEXTMODE_BUFFER, NULL );
+		if ( cli_screen != INVALID_HANDLE_VALUE && SetConsoleActiveScreenBuffer( cli_screen ) )
+		{
+			cli_main_out = cli_out;
+			cli_out = cli_screen;
+			cli_console_size( &cols, &rows );  // fits the buffer to the window
+		}
+		else if ( cli_screen != INVALID_HANDLE_VALUE )
+		{
+			CloseHandle( cli_screen );
+			cli_screen = INVALID_HANDLE_VALUE;
+		}
+	}
 	SetConsoleMode( cli_out, ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING
 	                         | DISABLE_NEWLINE_AUTO_RETURN );
 	SetConsoleOutputCP( CP_UTF8 );
 	SetConsoleCtrlHandler( cli_ctrl_handler, TRUE );
+	if ( cli_screen == INVALID_HANDLE_VALUE )
+	{
+		cli_write_console( alt, sizeof alt - 1 );
+	}
 	cli_write_console( init, sizeof init - 1 );
 	cli_attached = 1;
 }
@@ -484,13 +536,27 @@ static void cli_enter_raw( void )
   */
 static void cli_leave_raw( void )
 {
-	static const char fini[] = "\x1b[0m\x1b[?7h\x1b[?25h\x1b[0 q\x1b[?1049l";
+	static const char fini[] = "\x1b[0m\x1b[?7h\x1b[?25h\x1b[0 q";
+	static const char alt[] = "\x1b[?1049l";
+	HANDLE own = cli_screen;
 
 	if ( !cli_attached )
 	{
 		return;
 	}
 	cli_write_console( fini, sizeof fini - 1 );
+	if ( own != INVALID_HANDLE_VALUE )
+	{
+		// Back to the console's own buffer, as it was.
+		cli_out = cli_main_out;
+		cli_screen = INVALID_HANDLE_VALUE;
+		SetConsoleActiveScreenBuffer( cli_out );
+		CloseHandle( own );
+	}
+	else
+	{
+		cli_write_console( alt, sizeof alt - 1 );
+	}
 	SetConsoleMode( cli_in, cli_in_mode );
 	SetConsoleMode( cli_out, cli_out_mode );
 	SetConsoleOutputCP( cli_out_cp );
@@ -498,12 +564,24 @@ static void cli_leave_raw( void )
 }
 
 /**
-  * @brief  Ignore Ctrl+C / Ctrl+Break; the keys go to the panes instead.
+  * @brief  Ignore Ctrl+C / Ctrl+Break (the keys go to the panes instead),
+  *         and tell the server when the window's close button is clicked.
+  *
+  * Windows ends the program a few seconds after the close button whatever
+  * it does, so it cannot ask anything in the window; the server asks once
+  * the window has gone whether to open it again at the next start.  Not
+  * while Windows shuts down: then the windows all come back.
+  *
   * @param  type Control event.
   * @retval TRUE for events handled here.
   */
 static BOOL WINAPI cli_ctrl_handler( DWORD type )
 {
+	if ( type == CTRL_CLOSE_EVENT && cli_attached && !GetSystemMetrics( SM_SHUTTINGDOWN ) )
+	{
+		AllowSetForegroundWindow( ASFW_ANY );  // so the question comes up in front
+		cli_send( PROTO_CLOSING, NULL, 0 );
+	}
 	return type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT;
 }
 

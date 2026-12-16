@@ -172,7 +172,7 @@ static const cmd_entry cmds_table[] =
 	{ "confirm-before", "confirm", "bc:p:t:y", 1, 1, "[-by] [-c confirm-key] [-p prompt] [-t target-client] command", cmds_confirm },
 	{ "copy-mode", NULL, "deHMqs:St:u", 0, 0, "[-deHMqSu] [-t target-pane]", cmds_copy_mode },
 	{ "delete-buffer", "deleteb", "b:", 0, 0, "[-b buffer-name]", cmds_delete_buffer },
-	{ "detach-client", "detach", "aE:Ps:t:", 0, 0, "[-aP] [-s target-session] [-t target-client]", cmds_detach },
+	{ "detach-client", "detach", "aE:FPs:t:", 0, 0, "[-aFP] [-s target-session] [-t target-client]", cmds_detach },
 	{ "display-menu", "menu", "b:c:C:H:s:S:MOt:T:x:y:", 1, -1, "[-MO] [-T title] [-x position] [-y position] name key command ...", cmds_display_menu },
 	{ "display-message", "display", "acd:INpt:F:lv", 0, 1, "[-aIlNpv] [-d delay] [-t target-pane] [message]", cmds_display_message },
 	{ "display-panes", "displayp", "bd:Nt:", 0, 1, "[-bN] [-d duration] [-t target-client] [template]", cmds_display_panes },
@@ -224,7 +224,7 @@ static const cmd_entry cmds_table[] =
 	{ "set-environment", "setenv", "Fhgrt:u", 1, 2, "[-Fhgru] [-t target-session] name [value]", cmds_set_environment },
 	{ "set-option", "set", "aFgopqst:uUw", 1, 2, "[-aFgopqsuUw] [-t target-pane] option [value]", cmds_set_option },
 	{ "set-window-option", "setw", "aFgoqt:u", 1, 2, "[-aFgoqu] [-t target-window] option [value]", cmds_set_option },
-	{ "shell-profile", NULL, "dDk:r:t:", 1, -1, "[-dD] [-t title] [-k key] [-r run-template] name [command-line [VAR=value ...]]", cmds_shell_profile },
+	{ "shell-profile", NULL, "dDk:r:s:t:", 1, -1, "[-dD] [-s style] [-t title] [-k key] [-r run-template] name [command-line [VAR=value ...]]", cmds_shell_profile },
 	{ "show-buffer", "showb", "b:", 0, 0, "[-b buffer-name]", cmds_show_buffer },
 	{ "show-environment", "showenv", "hgst:", 0, 1, "[-hgs] [-t target-session] [name]", cmds_show_environment },
 	{ "show-messages", "showmsgs", "JTt:", 0, 0, "[-JT] [-t target-client]", cmds_show_messages },
@@ -1443,6 +1443,10 @@ static int cmds_delete_buffer( cmd_ctx *ctx, const cmd_parsed *a )
 
 /**
   * @brief  detach-client: detach one, all others, or all of a session's clients.
+  *
+  * -F (wtmux): the window closes for good: its session keeps running but
+  * the window does not open again at the next start (prefix Q).
+  *
   * @param  ctx Context.
   * @param  a Arguments.
   * @retval 0 or -1.
@@ -1483,6 +1487,23 @@ static int cmds_detach( cmd_ctx *ctx, const cmd_parsed *a )
 			}
 		}
 		return 0;
+	}
+	if ( CMDS_FLAG( a, 'F' ) && ( c->flags & WT_CF_ATTACHED ) && c->sess != NULL )
+	{
+		s = c->sess;
+		for ( i = 0; i < srv_state.nclients; i++ )
+		{
+			if ( srv_state.clients[i] != c && srv_state.clients[i]->sess == s
+			  && ( srv_state.clients[i]->flags & WT_CF_ATTACHED ) )
+			{
+				break;
+			}
+		}
+		if ( i == srv_state.nclients )  // the only window showing it
+		{
+			s->reopen = 0;
+			srv_changed();
+		}
 	}
 	srv_client_detach( c );
 	return 0;
@@ -3786,14 +3807,17 @@ static int cmds_set_option( cmd_ctx *ctx, const cmd_parsed *a )
 }
 
 /**
-  * @brief  shell-profile: define, redefine, remove or make default a shell profile.
+  * @brief  shell-profile: define, redefine, remove or make default a shell
+  *         profile, or set the colours of its panes (-s).
   * @param  ctx Context.
   * @param  a Arguments.
   * @retval 0 or -1.
   */
 static int cmds_shell_profile( cmd_ctx *ctx, const cmd_parsed *a )
 {
-	const char *key = CMDS_VALUE( a, 'k' );
+	const char *key = CMDS_VALUE( a, 'k' ), *style = CMDS_VALUE( a, 's' );
+	fmt_style st;
+	int i;
 
 	if ( CMDS_FLAG( a, 'd' ) )
 	{
@@ -3811,6 +3835,19 @@ static int cmds_shell_profile( cmd_ctx *ctx, const cmd_parsed *a )
 	else if ( sh_find( a->argv[0] ) == NULL )
 	{
 		return cmd_error( ctx, "unknown shell profile: %s", a->argv[0] );
+	}
+	if ( style != NULL )
+	{
+		fmt_style_default( &st );
+		if ( strlen( style ) >= sizeof sh_find( a->argv[0] )->style || fmt_style_parse( style, &st ) != 0 )
+		{
+			return cmd_error( ctx, "bad style: %s", style );
+		}
+		sh_set_style( a->argv[0], strcmp( style, "default" ) == 0 ? "" : style );
+		for ( i = 0; i < srv_state.nclients; i++ )
+		{
+			srv_redraw_client( srv_state.clients[i] );
+		}
 	}
 	if ( CMDS_FLAG( a, 'D' ) )
 	{

@@ -11,8 +11,10 @@
 //		  pane     <profile> <cwd> <flags> [<command> [<resume>]]
 //
 //		Session flags: l = the session used last, which a plain "wtmux"
-//		goes back to after a restore.  (wtmux 1.1 and older wrote no session
-//		flags and ignore them.)
+//		goes back to first after a restore; o = it had a window when the
+//		windows were closed, so a plain "wtmux" opens it again.  A save with
+//		no o anywhere (wtmux 1.1 wrote only l) reopens just the l session.
+//		(wtmux 1.1 and older ignore flags they do not know.)
 //		Window flags: a = current window, r = automatic-rename, z = zoomed.
 //		Pane flags:   a = active pane.
 //		<command> is what the pane was started with ('' for a plain shell).
@@ -69,6 +71,7 @@ typedef struct
 	char     *name;
 	char     *dir;
 	int       last;  // the 'l' flag
+	int       reopen;  // the 'o' flag
 	save_win *wins;
 	int       nwins;
 } save_sess;
@@ -146,7 +149,17 @@ static char *save_text( void )
 		util_buf_adds( &b, "session" );
 		save_add_quoted( &b, s->name );
 		save_add_quoted( &b, s->start_dir );
-		save_add_quoted( &b, s == last ? "l" : "" );
+		n = 0;
+		if ( s == last )
+		{
+			flags[n++] = 'l';
+		}
+		if ( s->reopen )
+		{
+			flags[n++] = 'o';
+		}
+		flags[n] = '\0';
+		save_add_quoted( &b, flags );
 		util_buf_addc( &b, '\n' );
 		for ( j = 0; j < s->nwins; j++ )
 		{
@@ -472,7 +485,7 @@ int save_restore( const char *path, wt_session **first, char **err )
 	save_win *cw = NULL;
 	wt_session *s, *show = NULL;
 	size_t n;
-	int nss = 0, i, count = 0;
+	int nss = 0, i, count = 0, flagged = 0;
 	cmd_args *a;
 
 	if ( first != NULL )
@@ -518,6 +531,8 @@ int save_restore( const char *path, wt_session **first, char **err )
 			cs->name = util_strdup( a->argv[1] );
 			cs->dir = util_strdup( a->argc >= 3 ? a->argv[2] : "" );
 			cs->last = a->argc >= 4 && strchr( a->argv[3], 'l' ) != NULL;
+			cs->reopen = a->argc >= 4 && strchr( a->argv[3], 'o' ) != NULL;
+			flagged |= cs->reopen;
 			cw = NULL;
 		}
 		else if ( strcmp( a->argv[0], "window" ) == 0 && a->argc >= 4 && cs != NULL )
@@ -555,6 +570,7 @@ int save_restore( const char *path, wt_session **first, char **err )
 		if ( s != NULL )
 		{
 			count++;
+			s->reopen = ss[i].reopen;
 			if ( show == NULL || ss[i].last )
 			{
 				show = s;
@@ -566,6 +582,10 @@ int save_restore( const char *path, wt_session **first, char **err )
 		// Most recent, so a plain "wtmux" goes back to it and the others
 		// keep their saved order behind it.
 		show->active_seq = ++srv_state.seq;
+		if ( !flagged )
+		{
+			show->reopen = 1;  // an older save: it only knew this one
+		}
 	}
 	if ( first != NULL )
 	{

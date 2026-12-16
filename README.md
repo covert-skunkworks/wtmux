@@ -13,7 +13,8 @@ borders), and adds what tmux on Windows lacks:
 - **Shell chooser**: a new window (`prefix c`) or split (`prefix %`, `prefix "`) asks which shell to start,
   or which AI coding assistant (Claude Code, Codex, Gemini CLI, ...) if one is installed.
 - **Save and restore**: windows, layouts, window names and each pane's shell and current directory are saved
-  automatically and come back when wtmux starts again (even after a reboot).
+  automatically and come back when wtmux starts again (even after a reboot). One `wtmux` opens every
+  console window you had open, and ssh logins in the panes reconnect.
 
 ## Building
 
@@ -38,7 +39,7 @@ change the icon).
 On GitHub, `.github/workflows/build.yml` runs on every push and pull request: it builds with MSYS2 UCRT64,
 runs `make test` and a short end-to-end test, and keeps `wtmux-windows-x64.zip` (the exe, this README,
 `LICENSE` and `wtmux.conf.example`) as a run artifact. To publish a release, set the version in
-`src/version.h`, commit, and push a matching tag (`git tag v1.1 && git push origin v1.1`); the build fails
+`src/version.h`, commit, and push a matching tag (`git tag v1.2 && git push origin v1.2`); the build fails
 if the tag and `WT_VERSION` differ.
 
 Windows 10 1809 or later is required (ConPTY).
@@ -47,11 +48,13 @@ Windows 10 1809 or later is required (ConPTY).
 
 Copy `build/wtmux.exe` anywhere (for example next to your other tools) and run it from cmd, PowerShell or
 Windows Terminal, or double-click it. Started from MSYS2's mintty (which has no Windows console) it opens
-its own console window.
+its own console window. In a classic console window wtmux draws on a screen of its own, kept the size of
+the window, so no scroll bars appear (they would cover the status line), and the window's earlier
+contents come back when you detach.
 
 | command | what it does |
 |---|---|
-| `wtmux` | back to your last session (or a new one if every session is already open in a window) |
+| `wtmux` | opens every window you had open last time (else the session used last; a new one if there is none) |
 | `wtmux new` / `wtmux new -s work` | always a new session (named `work`) |
 | `wtmux attach -t work` / `wtmux a` | attach to a running session |
 | `wtmux ls` | list sessions |
@@ -60,9 +63,19 @@ its own console window.
 | `wtmux list-commands` | all commands |
 
 Like tmux, a background server owns the sessions: closing the console window or detaching (`prefix d`)
-leaves everything running, and running `wtmux` again brings it back: it attaches to the session you used
-last that is not open in another window. Commands can be run from inside a pane too
-(`wtmux split-window -h -S cmd`), they act on the pane they are run from.
+leaves everything running, and running `wtmux` again brings it back, together with every other window you
+had open (see Saving and restoring). Sessions keep running until you end them: exit every pane of one,
+`wtmux kill-session -t NAME`, or `wtmux kill-server` for all (which saves them first). Commands can be run
+from inside a pane too (`wtmux split-window -h -S cmd`), they act on the pane they are run from.
+
+**Updating wtmux.** With your wtmux windows open, stop the server (it saves everything), replace the exe
+and start it again; your windows, layouts and ssh logins come back:
+
+```powershell
+& "C:\path\to\wtmux.exe" kill-server
+Copy-Item .\release\wtmux.exe C:\path\to\wtmux.exe
+& "C:\path\to\wtmux.exe"
+```
 
 ## Keys
 
@@ -87,7 +100,8 @@ The prefix is **Ctrl+B**, as in tmux. All of tmux's default bindings are there; 
 | `prefix ]` | paste the Windows clipboard |
 | `prefix :` | command prompt (Tab completes command names) |
 | `prefix ?` | list key bindings |
-| `prefix d` | detach |
+| `prefix d` | detach (the window opens again at the next start) |
+| `prefix Q` | close this window for good (asks first; its session keeps running) |
 | `prefix t` | clock |
 | `prefix <` / `prefix >` | window / pane menus |
 | `prefix Ctrl+S` / `prefix Ctrl+R` | save / restore sessions now |
@@ -120,9 +134,9 @@ borders and status line included, copied with the terminal's own keys. Programs 
 themselves (vim, htop, mc) get the mouse events; in the classic console window, hold **Shift** to select
 over them with wtmux's selection.
 
-A paste with line breaks runs each line as a command in a shell, so pasting from the mouse or `prefix ]`
-asks first when the text has more than one line (`set -g paste-confirm off` to paste straight away). Pasted
-text is always data: escape characters and other control characters except tab and line ends are removed.
+Pastes go straight in. A paste with line breaks runs each line as a command in a shell; to be asked first
+when the text has more than one line, `set -g paste-confirm on`. Pasted text is always data: escape
+characters and other control characters except tab and line ends are removed.
 
 ## Shells
 
@@ -161,6 +175,11 @@ shell-profile -t "Developer PowerShell" -k d vsdev 'powershell.exe -NoLogo -NoEx
 
 Commands accept `-S profile`: `new-window -S cmd`, `split-window -h -S ucrt64 htop`.
 
+Windows PowerShell panes use PowerShell's own colours, near-white on blue, whatever the window's colours
+are; other panes use the window's. `shell-profile -s` sets the colours of any profile's panes (programs that
+choose their own colours keep them): `shell-profile -s "bg=#300a24" ucrt64`, or `-s default` for the
+window's own.
+
 New panes start in the directory of the active pane (`set -g new-pane-path current|session|home`).
 wtmux reads each shell's directory from the process itself. For PowerShell, which does not move its process
 directory on `cd`, it wraps the prompt function so the directory follows `$PWD` (your own prompt still runs;
@@ -172,14 +191,29 @@ Sessions are saved to `%USERPROFILE%\.wtmux\sessions.wtmux` whenever windows or 
 seconds (directories), and restored when the server starts. Closing every pane on purpose deletes the save,
 so the next start is fresh; `kill-server` keeps it. Options: `auto-save-interval` (seconds, 0 = off),
 `auto-restore`, `save-file`. Restored panes start a fresh shell of the same kind in the same directory (the
-scrollback and running programs are not restored). The save also notes which session you used last, so
-the first `wtmux` after a restart or reboot opens that one; `prefix s` lists the others. A save file that
-exists but cannot be read is reported when you attach, rather than quietly starting with nothing.
+scrollback and running programs are not restored). A save file that exists but cannot be read is reported
+when you attach, rather than quietly starting with nothing.
+
+**Your windows come back.** Closing a wtmux window only detaches, and the save notes which sessions had a
+window. The first `wtmux` after a restart or reboot opens all of them again, each in its own console window
+(`set -g reopen-windows off` to open only one; each further `wtmux` then opens the next).
+- The window's **close button** closes it, then asks whether to open it again at the next start. A
+  shutdown or logoff asks nothing and keeps every window.
+- **`prefix Q`** closes the window for good, after a y/n question: it does not open at the next start.
+- `prefix d` detaches and keeps the window for the next start.
+- A window moved to another session (`prefix s`) no longer opens the session it showed before.
+
+A session whose window is closed for good keeps running, with its programs, out of sight; `prefix s` still
+lists it, and `kill-session` ends it. With no window to reopen and none open, `wtmux` opens the session
+you used last, so running sessions are never hidden behind a new, empty one; once windows are open, it
+starts a new session.
 
 **ssh comes back too.** A program named in `restore-programs` (default `ssh`) that is running in a pane's
 shell is saved with its arguments and typed into the new shell once its prompt is up (ssh, like the other
-`disconnect-programs`, only once a window shows the session), so `ssh user@host` reconnects (asking for a
-password or passphrase again as usual) and leaves you at the shell when it ends.
+`disconnect-programs`, only once a window shows the session, and once the pane's size has stayed the same
+for a second: MSYS2's bash drops keys that arrive while it handles a resize, which turned `ssh` into `sh`
+when a window opened and was then maximized), so `ssh user@host` reconnects (asking for a password or
+passphrase again as usual) and leaves you at the shell when it ends.
 It works in cmd, PowerShell, MSYS2 and Git Bash panes, with the arguments quoted for each. An argument
 that a shell cannot be handed unchanged (control characters, `"` `%` `!` for cmd, `"` for PowerShell) means
 the command is not retyped at all, rather than typed in a form that could run something else. Add more
@@ -233,11 +267,11 @@ their session again; see Saving and restoring.
 
 - Options have a single global scope.
 - Mouse selections are copied on Enter or right-click (`mouse-copy enter`); `set -g mouse-copy release` is
-  tmux's copy-on-release. Multi-line pastes ask first (`paste-confirm`).
+  tmux's copy-on-release. `paste-confirm on` asks before a multi-line paste.
 - No `pipe-pane`, `link-window`, `wait-for`, `customize-mode`, `%if` in config, or popups.
 - `run-shell` / `if-shell` run through `cmd.exe` (synchronously, 10 s limit).
-- A plain `wtmux` goes back to your last session instead of starting a new one (closing the console
-  window only detaches); `wtmux new` starts one.
+- A plain `wtmux` reopens a session that had a window when the windows were closed, instead of starting
+  a new one (closing the console window only detaches); `wtmux new` starts one.
 - ssh in a pane is ended while no window is open and reconnected when you return (`disconnect-programs`);
   tmux keeps it running.
 - Restored panes get new shells; contents and running programs are not brought back, except the
