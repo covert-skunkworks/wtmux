@@ -135,10 +135,12 @@ for s in a b c d; do
 	w new-session -d -s $s -x 100 -y 30 -S cmd > /dev/null
 done
 sleep 1
-tm a wait 4000 &
+tm a wait 5000 &
 pid=$!
+sleep 0.5
 tm b wait 800 key ctrl-b key Q wait 600 key y wait 800 &
 pid2=$!
+sleep 0.5
 tm c wait 800 key ctrl-b key ')' wait 800
 wait $pid $pid2
 w kill-server > /dev/null

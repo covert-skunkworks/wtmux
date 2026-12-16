@@ -243,7 +243,7 @@ int main( int argc, char **argv )
 	proto_identify id;
 	int32_t sz[2];
 	size_t n;
-	int i, x, y, x1, y1;
+	int i, x, y, x1, y1, tries;
 
 	if ( argc < 3 )
 	{
@@ -257,8 +257,18 @@ int main( int argc, char **argv )
 	}
 	_snwprintf( name, sizeof name / sizeof name[0], L"\\\\.\\pipe\\wtmux-%ls-%hs", user, argv[1] );
 	name[sizeof name / sizeof name[0] - 1] = 0;
-	tm_pipe = CreateFileW( name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
-	                       FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL );
+	// Clients started together find the server's one waiting pipe taken
+	// (ERROR_PIPE_BUSY); wait for the next, as wtmux's own client does.
+	for ( tries = 0; tries < 50; tries++ )
+	{
+		tm_pipe = CreateFileW( name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+		                       FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL );
+		if ( tm_pipe != INVALID_HANDLE_VALUE || GetLastError() != ERROR_PIPE_BUSY )
+		{
+			break;
+		}
+		WaitNamedPipeW( name, 200 );
+	}
 	if ( tm_pipe == INVALID_HANDLE_VALUE )
 	{
 		fprintf( stderr, "test_mouse: cannot open the server pipe (error %lu)\n", (unsigned long)GetLastError() );
