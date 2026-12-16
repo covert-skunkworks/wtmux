@@ -56,6 +56,39 @@ shown() {
 	w list-clients -F '#{client_session}' | sort | tr '\n' ' ' | sed 's/ $//'
 }
 
+# until_screen SECONDS TARGET PATTERN: wait until the pane shows PATTERN.
+until_screen() {
+	n=0
+	while [ $n -lt "$1" ]; do
+		w capture-pane -p -t "$2" | grep -q "$3" && return 0
+		sleep 1
+		n=$(( n + 1 ))
+	done
+	return 1
+}
+
+# until_command SECONDS TARGET NAME: wait until the pane runs NAME.
+until_command() {
+	n=0
+	while [ $n -lt "$1" ]; do
+		[ "$(w display -p -t "$2" '#{pane_current_command}')" = "$3" ] && return 0
+		sleep 1
+		n=$(( n + 1 ))
+	done
+	return 1
+}
+
+# until_log SECONDS PATTERN: wait until the debug log has PATTERN.
+until_log() {
+	n=0
+	while [ $n -lt "$1" ]; do
+		grep -q "$2" "$WTMUX_DEBUG_LOG" && return 0
+		sleep 1
+		n=$(( n + 1 ))
+	done
+	return 1
+}
+
 # Every pane: where it is, its size and its directory.
 panes() {
 	w list-panes -a -F '#{session_name}:#{window_index}.#{pane_index} #{pane_width}x#{pane_height} #{pane_current_path}'
@@ -258,20 +291,25 @@ set -g restore-programs ""
 set -g reopen-windows off
 EOF
 	WTMUX_MSYS2_ROOT="$MSYS" timeout 20 "$W" $L new-session -d -s msys -x 100 -y 30 -S msys > /dev/null 2>&1
-	sleep 4
-	tm msys wait 6000 &
+	# Waits rather than fixed sleeps: bash's first start on a fresh CI
+	# machine takes far longer than here.
+	until_screen 30 msys '\$$'
+	tm msys wait 60000 &
 	pid=$!
 	sleep 1.5
 	w send-keys -t msys "ssh-keygen -y -f $(pwd)/build/home5/key" Enter
-	sleep 2.5
-	check "MSYS2: a no-echo passphrase prompt is up" $(w capture-pane -p -t msys | grep -q 'Enter passphrase'; echo $?)
-	wait $pid
-	sleep 3
-	check "... is asked to quit when the window closes" $(grep -q 'ending pid .*ssh-keygen.*: SIGTERM' "$WTMUX_DEBUG_LOG"; echo $?)
-	check "... and has quit" $( [ "$(w display -p -t msys '#{pane_current_command}')" = bash ]; echo $? )
+	until_screen 20 msys 'Enter passphrase'
+	check "MSYS2: a no-echo passphrase prompt is up" $?
+	until_command 20 msys ssh-keygen  # the server has seen it start
+	kill $pid 2> /dev/null  # the window closes
+	wait $pid 2> /dev/null
+	until_log 15 'ending pid .*ssh-keygen.*: SIGTERM'
+	check "... is asked to quit when the window closes" $?
+	until_command 15 msys bash
+	check "... and has quit" $?
 	w send-keys -t msys "echo STILL-ECHOES"
-	sleep 1.5
-	check "... and what is typed next still shows" $(w capture-pane -p -t msys | grep -q 'echo STILL-ECHOES'; echo $?)
+	until_screen 10 msys 'echo STILL-ECHOES'
+	check "... and what is typed next still shows" $?
 	rm -f build/home5/wtmux.conf
 else
 	echo "skip MSYS2 checks: no MSYS2 or no /usr/bin/ssh-keygen" >> "$OUT"
